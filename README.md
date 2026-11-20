@@ -329,6 +329,9 @@ launchctl kickstart -k gui/$(id -u)/at.datenmonitor.widget
   Ortungsdienste-Freigabe findet die Suche keine Netze.
 - **Persönlicher Hotspot:** Apples „Instant Hotspot" (iPhone ohne aktives WLAN) ist für
   fremde Apps nicht erreichbar; das Widget zeigt Hotspots nur, wenn sie gerade senden.
+- **macOS 27.2.1:** Apple sperrt seitdem die interne WLAN-Schnittstelle für fremde Apps. Hotspots
+  und offene Netze verbinden weiter, bei gespeicherten **geschützten** Netzen fragt Wifi Usage dann
+  einmal nach dem WLAN-Passwort (oder man wechselt über Apples Menü).
 - **Umbenennen** gibt es nicht mehr: angezeigt wird immer der echte WLAN-Name.
 - **Sprachen:** Deutsch und Englisch; bei jeder anderen Systemsprache erscheint Englisch.
 - **Genauigkeit:** Interface-Zähler erfassen allen Verkehr auf der Leitung (inkl. Overhead);

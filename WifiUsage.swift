@@ -216,6 +216,8 @@ final class Storage {
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Datenmonitor", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        // Nur für den Nutzer: WLAN-Namen + BSSIDs verraten ungefähr, wo man war (vorher 755).
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: base.path)
         fileURL = base.appendingPathComponent("usage.json")
         load()
     }
@@ -449,6 +451,12 @@ enum CoreWiFi {
         let scanSel = NSSelectorFromString("performScanWithParameters:error:")
         let found = unsafeBitCast(i.method(for: scanSel), to: ObjFn.self)(i, scanSel, p, &error)
         if i.responds(to: NSSelectorFromString("invalidate")) { _ = i.perform(NSSelectorFromString("invalidate")) }
+        // Fehler statt Ergebnis (seit macOS 27.2.1 z. B. „Couldn't communicate with a helper application"):
+        // nil, damit der Aufrufer sofort den CoreWLAN-Weg nimmt statt 15 s ins Leere zu suchen.
+        if let e = error, list(found).isEmpty {
+            NSLog("%@", "Wifi Usage: CoreWiFi-Suche: \(e.localizedDescription)")
+            return nil
+        }
         // Hotspots sind verschlüsselt: offener Sender gleichen Namens zählt nicht (Evil Twin)
         return list(found).contains { name($0) == ssid && ($0.safeValue("isOpen") as? Bool) != true }
     }
@@ -461,30 +469,44 @@ enum CoreWiFi {
             return "CoreWiFi nicht verfügbar"
         }
         MenuScan.waitUntilIdle()
-        // 1) gespeichertes Profil zum Namen
+        // 1) gespeichertes Profil zum Namen. Seit macOS 27.2.1 liefert die Liste der App 0 Profile (#6,
+        //    Log 19.11.) — dann unten pro Suchergebnis das passende Profil von macOS holen.
         let profiles = list(i.perform(NSSelectorFromString("knownNetworkProfilesWithProperties:"), with: nil)?.takeUnretainedValue())
-        guard let profile = profiles.first(where: { name($0) == ssid }) else { return "Kein gespeichertes Profil" }
+        let byName = profiles.first(where: { name($0) == ssid })
+        let matchSel = NSSelectorFromString("knownNetworkProfileMatchingScanResult:")
+        if byName == nil && !i.responds(to: matchSel) { return "Kein gespeichertes Profil" }
+
         // Evil Twin: Ist das gespeicherte Netz verschlüsselt, offene Sender gleichen Namens ignorieren
         // (sonst könnte ein fremdes offenes Netz mit demselben Namen den Verkehr mitlesen).
-        let sec = security(of: profile) ?? ""
-        let secured = !(sec.isEmpty || sec == "none" || sec == "open" || sec.hasPrefix("owe"))
+        func secured(_ profile: NSObject) -> Bool {
+            let sec = security(of: profile) ?? ""
+            return !(sec.isEmpty || sec == "none" || sec == "open" || sec.hasPrefix("owe"))
+        }
+        /// Passendes Profil zu einem Suchergebnis, nil = keins oder offener Sender bei geschütztem Profil.
+        func profile(for r: NSObject) -> NSObject? {
+            guard let p = byName ?? (i.perform(matchSel, with: r)?.takeUnretainedValue() as? NSObject),
+                  byName != nil || name(p) == nil || name(p) == ssid else { return nil }
+            return secured(p) && (r.safeValue("isOpen") as? Bool) == true ? nil : p
+        }
 
-        // 2) Suchergebnis zum Namen (stärkster Sender): erst aus dem System-Zwischenspeicher
+        // 2) Suchergebnis zum Namen (stärkster Sender mit Profil): erst aus dem System-Zwischenspeicher
         //    (sofort), nur wenn das Netz dort fehlt, frisch suchen (dauert einige Sekunden).
         var error: NSError?
         let scanSel = NSSelectorFromString("performScanWithParameters:error:")
-        func scan(cacheOnly: Bool) -> NSObject? {
+        func scan(cacheOnly: Bool) -> (NSObject, NSObject)? {
             let p = cParams.init()
             let cacheSel = NSSelectorFromString("setCacheOnly:")
             if cacheOnly, p.responds(to: cacheSel) {
                 unsafeBitCast(p.method(for: cacheSel), to: SetBoolFn.self)(p, cacheSel, true)
             }
             let found = unsafeBitCast(i.method(for: scanSel), to: ObjFn.self)(i, scanSel, p, &error)
-            return list(found).filter { name($0) == ssid && !(secured && ($0.safeValue("isOpen") as? Bool) == true) }
-                .max { ($0.safeValue("RSSI") as? Int ?? -200) < ($1.safeValue("RSSI") as? Int ?? -200) }
+            return list(found).filter { name($0) == ssid }
+                .sorted { ($0.safeValue("RSSI") as? Int ?? -200) > ($1.safeValue("RSSI") as? Int ?? -200) }
+                .lazy.compactMap { r in profile(for: r).map { (r, $0) } }.first
         }
-        guard let result = (freshScan ? nil : scan(cacheOnly: true)) ?? scan(cacheOnly: false) else {
-            return error?.localizedDescription ?? "Netz nicht in Reichweite"
+        guard let (result, profile) = (freshScan ? nil : scan(cacheOnly: true)) ?? scan(cacheOnly: false) else {
+            if byName == nil { NSLog("%@", "Wifi Usage: kein Profil für \(ssid) (\(profiles.count) Profile gelistet)") }
+            return error?.localizedDescription ?? (byName == nil ? "Kein gespeichertes Profil" : "Netz nicht in Reichweite")
         }
 
         // 3) verbinden
@@ -1279,7 +1301,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, CLLo
             let radios = nets.map(Radio.init).sorted { $0.rssi > $1.rssi }
             for n in nets {
                 guard let s = n.ssid, !s.isEmpty else { continue }
-                if let old = found[s], old.rssi >= n.rssiValue { continue }
+                // Geschützter Sender schlägt offenen gleichen Namens, egal wie stark (Evil Twin: sonst
+                // verbände der Rückfallweg ohne Passwort mit einem fremden offenen Netz).
+                if let old = found[s], old.secure != n.needsCredentials ? old.secure : old.rssi >= n.rssiValue { continue }
                 found[s] = Seen(rssi: n.rssiValue, secure: n.needsCredentials, network: n, seenAt: Date(),
                                 enterprise: n.isEnterprise)
             }
@@ -1376,9 +1400,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, CLLo
         }
         let started = Date()
         // Gespeicherter Hotspot: frische gezielte Suche über CoreWiFi, dann über das macOS-Profil verbinden.
+        // Höchstens 60 % der Zeit: Findet sie nichts (#6, nach macOS-Update/VPN 25 s ohne Treffer),
+        // bleibt Zeit für den CoreWLAN-Weg unten (vorher: 0 Versuche, weil die Zeit schon um war).
         if known {
             var n = 0
-            while Date().timeIntervalSince(started) < seconds, wanted() {
+            while Date().timeIntervalSince(started) < seconds * 0.6, wanted() {
                 if iface.ssid() == ssid { return nil }
                 n += 1
                 guard let hit = CoreWiFi.scanFresh(ssid) else { break }   // Schnittstelle fehlt: alter Weg unten
@@ -1390,6 +1416,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, CLLo
                 guard let f = CoreWiFi.joinKnown(ssid) else { return nil }
                 NSLog("%@", "Wifi Usage: Profil für \(ssid) abgelehnt (\(f)), versuche CoreWLAN")
                 break
+            }
+            if n > 0, iface.ssid() != ssid {
+                NSLog("%@", "Wifi Usage: CoreWiFi-Suche nach \(ssid): \(n) Suchen"
+                      + String(format: " (%.1f s), weiter mit CoreWLAN", Date().timeIntervalSince(started)))
             }
         }
         var tries = 0, busy = 0
@@ -1531,9 +1561,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, CLLo
         /// eines oder beim zweiten Versuch gezielt neu suchen (kostet 1–4 s).
         func attempt(fresh: Bool) -> String? {
             guard let iface = Wifi.iface else { return "WLAN nicht verfügbar" }
+            // Mit Passwort nur geschützte Sender, ohne nur offene (Evil Twin gleichen Namens).
+            let fits = { (n: CWNetwork) in n.needsCredentials == (credentials != nil) }
             let scanned = fresh || cached == nil
-                ? (try? iface.scanForNetworks(withName: ssid))?.max { $0.rssiValue < $1.rssiValue } : nil
-            guard let network = scanned ?? cached else { return "Netz nicht in Reichweite" }
+                ? (try? iface.scanForNetworks(withName: ssid))?.filter(fits).max { $0.rssiValue < $1.rssiValue } : nil
+            guard let network = scanned ?? cached.flatMap({ fits($0) ? $0 : nil }) else { return "Netz nicht in Reichweite" }
             MenuScan.waitUntilIdle()
             do {
                 if network.isEnterprise, let c = credentials {
@@ -1857,8 +1889,20 @@ class MenuRowView: NSView {
                                        owner: self))
     }
     var onHover: (() -> Void)?
-    override func mouseEntered(with event: NSEvent) { if onClick != nil { hovered = true }; onHover?() }
+    override func mouseEntered(with event: NSEvent) { if onClick != nil { claimHover() }; onHover?() }
+    override func mouseMoved(with event: NSEvent) { if onClick != nil && !hovered { claimHover() } }
     override func mouseExited(with event: NSEvent) { hovered = false }
+    /// Scrollt das Menü (lange Liste), wandern Zeilen unter der Maus weg, ohne dass macOS
+    /// mouseExited schickt — sonst blieben mehrere Zeilen markiert (#5). Darum: immer nur eine.
+    private func claimHover() {
+        superview?.subviews.forEach { if let r = $0 as? MenuRowView, r !== self { r.hovered = false } }
+        hovered = true
+    }
+    /// Markierung nur zeichnen, wenn die Maus wirklich auf der Zeile ist (Schutz gegen Reste nach dem Scrollen).
+    var mouseInside: Bool {
+        guard let w = window else { return false }
+        return bounds.contains(convert(w.mouseLocationOutsideOfEventStream, from: nil))
+    }
     override func mouseUp(with event: NSEvent) {
         guard let click = onClick else { return }
         if !keepsMenuOpen { enclosingMenuItem?.menu?.cancelTracking() }
@@ -1868,7 +1912,7 @@ class MenuRowView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if hovered {
+        if hovered && mouseInside {
             NSColor.labelColor.withAlphaComponent(0.1).setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 1), xRadius: 6, yRadius: 6).fill()
         }
@@ -2941,16 +2985,11 @@ struct SettingsView: View {
                         Button(L("Erlauben …", "Allow …")) { Actions.openLocationSettings() }
                     }
                 }
-                HStack {
-                    Label(L("Festplattenvollzugriff", "Full Disk Access"), systemImage: "internaldrive")
-                    Spacer()
-                    StatusBadge(text: L("Nicht nötig", "Not needed"), ok: true)
-                }
             } header: {
                 Text(L("Berechtigungen", "Permissions"))
             } footer: {
-                Text(L("Die Ortungsdienste braucht macOS nur, um den WLAN-Namen herauszugeben – der Standort wird nie abgefragt. Wifi Usage liest nur die Netzwerkzähler des Systems und seinen eigenen Datenordner, daher ist kein Festplattenvollzugriff nötig.",
-                       "macOS only reveals the Wi-Fi name to apps with Location Services – your location is never requested. Wifi Usage only reads the system's network counters and its own data folder, so no Full Disk Access is needed."))
+                Text(L("Die Ortungsdienste braucht macOS nur, um den WLAN-Namen herauszugeben – der Standort wird nie abgefragt.",
+                       "macOS only reveals the Wi-Fi name to apps with Location Services – your location is never requested."))
                     .font(.caption).foregroundStyle(.secondary)
             }
 
