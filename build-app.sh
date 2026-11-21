@@ -4,7 +4,7 @@
 # und der Homebrew-Formel. Nur Apple-Bordmittel (swiftc aus den Xcode Command Line Tools).
 #
 #   ./build-app.sh "$HOME/Applications/Wifi Usage.app"          Release (Homebrew)
-#   ./build-app.sh "$HOME/Applications/Wifi Usage.app" --dev    Entwicklung (install-widget.sh)
+#   ./build-app.sh "/Applications/Wifi Usage.app" --dev         Entwicklung (install-widget.sh)
 #
 set -eu
 

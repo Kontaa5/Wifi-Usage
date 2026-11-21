@@ -93,7 +93,7 @@ chmod +x install-widget.sh
 ./install-widget.sh
 ```
 
-Das baut `~/Applications/Wifi Usage.app` (ad-hoc signiert), lädt den launchd-Agent
+Das baut `/Applications/Wifi Usage.app` (ad-hoc signiert), lädt den launchd-Agent
 und startet das Widget. **Beim ersten Start fragt macOS nach den Ortungsdiensten — bitte
 erlauben**, sonst gibt macOS den WLAN-Namen nicht heraus (siehe unten). Es erscheint oben rechts in der Menüleiste und startet künftig
 automatisch nach dem Login — **ohne erneutes Kompilieren**. `swiftc` läuft nur beim
@@ -320,6 +320,9 @@ launchctl kickstart -k gui/$(id -u)/at.datenmonitor.widget
 - **WLAN-Name:** Ohne Ortungsdienste-Freigabe zeigt macOS die SSID nicht; dann greift die
   Heuristik/MAC-Bezeichnung. Im Menü steht in dem Fall „WLAN-Namen anzeigen: Ortungsdienste
   erlauben …".
+- **Hidden Bar & Co. unter macOS 27:** macOS behält beim Ausblenden nur Symbole von Apps
+  aus `/Applications`. Über Homebrew installiert liegt Wifi Usage im Cellar und wird daher
+  mit ausgeblendet; `install-widget.sh` installiert nach `/Applications`.
 - **Netze mit gleichem Namen** (z. B. überall „Gast") werden zusammengezählt.
 - **Haupt- und Gast-WLAN am selben Router:** gezählt wird nach WLAN-Namen. Fehlt der Name
   kurz (z. B. während einer Netzsuche), gilt der Name der laufenden Verbindung; nur wenn er
@@ -347,7 +350,7 @@ für die Kontrolle ausgehender Verbindungen zuständig, das Widget zeigt den Ver
 
 ```bash
 launchctl bootout gui/$(id -u)/at.datenmonitor.widget
-rm -rf ~/Applications/Wifi\ Usage.app
+rm -rf /Applications/Wifi\ Usage.app
 rm ~/Library/LaunchAgents/at.datenmonitor.widget.plist
 rm -rf ~/Library/Application\ Support/Datenmonitor   # optional: Daten löschen
 ```

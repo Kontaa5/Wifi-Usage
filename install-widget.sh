@@ -6,8 +6,11 @@
 set -eu
 
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
-APP="$HOME/Applications/Wifi Usage.app"
+# /Applications, nicht ~/Applications: macOS 27 blendet Menüleisten-Symbole von Apps außerhalb
+# von /Applications aus, sobald eine App (z. B. Hidden Bar) Symbole versteckt.
+APP="/Applications/Wifi Usage.app"
 OLD_APP="$HOME/Applications/Datenmonitor.app"   # Name bis 2.3
+OLD_USER_APP="$HOME/Applications/Wifi Usage.app" # Ort bis 2.12.1
 AGENT_DIR="$HOME/Library/LaunchAgents"
 SUPPORT_DIR="$HOME/Library/Application Support/Datenmonitor"
 PLIST="at.datenmonitor.widget.plist"
@@ -21,7 +24,7 @@ echo "Installiert: $APP"
 
 # Alte Versionen aufräumen (ohne .app bzw. unter dem alten Namen „Datenmonitor")
 rm -f "$HOME/.local/bin/datenmonitor-widget"
-rm -rf "$OLD_APP"
+rm -rf "$OLD_APP" "$OLD_USER_APP"
 
 # 2. launchd-Agent mit echtem Home-Pfad
 mkdir -p "$AGENT_DIR"
