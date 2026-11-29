@@ -3,8 +3,8 @@ class WifiUsage < Formula
   homepage "https://github.com/Kontaa5/Wifi-Usage"
   license "PolyForm-Noncommercial-1.0.0"
   url "https://github.com/Kontaa5/Wifi-Usage.git",
-      tag:      "v2.12.1",
-      revision: "53f02942b283425e5a1794e28f5054e2eed00292"
+      tag:      "v2.12.2",
+      revision: "045e84550c7c02100b62f16758f48a495c9be681"
 
   depends_on :macos
 
