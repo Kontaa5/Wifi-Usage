@@ -89,6 +89,7 @@ Version `X.Y` oder `X.Y.Z` (Bugfix), Tag immer mit `v` davor (z. B. `v2.10.1`).
 - 2.11: Datenlimit pro WLAN mit Hinweis an der Notch (auch im Vollbild).
 - 2.12: Issues #4 (Hotspot schneller + zuverlässiger, Wechsel abbrechbar), #2 (WLAN sperren), #3 (Entwicklermodus), WLAN ohne Internet automatisch verlassen.
 - 2.12.1: macOS 27.2.1 sperrt CoreWiFi für die App (#6) → Rückfall auf CoreWLAN; Hover hängt nicht mehr (#5); Festplattenvollzugriff-Zeile raus; Audit: Evil Twin im Rückfallweg, Datenordner 700.
+- 2.12.2: Installort `/Applications` (Hidden Bar unter macOS 27, Homebrew offen in #7); gespeicherte geschützte Netze: Dialog „WLAN-Einstellungen öffnen“ / „Passwort eingeben“; Entwicklermodus: Klick auf Sender verbindet, ⌥-Klick kopiert; Evil Twin bei der Sicherheitserkennung.
 
 ## Offen / nur Gabriel
 
