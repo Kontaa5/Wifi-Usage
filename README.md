@@ -165,8 +165,8 @@ Klick öffnet ein Menü im Stil des macOS-WLAN-Menüs (siehe Screenshots oben):
     Wifi Usage einmal nach dem **WLAN-Passwort** (nicht dem Mac-Passwort) und verbindet über
     CoreWLAN. Das Passwort bleibt nur für diesen Versuch im Speicher; nach erfolgreicher
     Verbindung merkt sich macOS das Netz selbst (`rememberJoinedNetworks`). Verwalten:
-    Systemeinstellungen › WLAN. Reicht das macOS-Profil einmal nicht (z. B. Passwort geändert),
-    steht „Passwort nötig – nochmal klicken".
+    Systemeinstellungen › WLAN. Reicht das macOS-Profil nicht (z. B. Passwort geändert, oder
+    macOS 27.2.1, siehe unten), bietet Wifi Usage „WLAN-Einstellungen öffnen“ oder „Passwort eingeben“ an.
   - **Was ein Netz verlangt, erkennt Wifi Usage selbst** — der Reihe nach aus der aktuellen
     Suchliste, dem System-Zwischenspeicher, dem von macOS gespeicherten Profil und zuletzt einer
     gezielten Suche: offen oder OWE („Enhanced Open", verschlüsselt ohne Passwort) → keine
@@ -333,8 +333,8 @@ launchctl kickstart -k gui/$(id -u)/at.datenmonitor.widget
 - **Persönlicher Hotspot:** Apples „Instant Hotspot" (iPhone ohne aktives WLAN) ist für
   fremde Apps nicht erreichbar; das Widget zeigt Hotspots nur, wenn sie gerade senden.
 - **macOS 27.2.1:** Apple sperrt seitdem die interne WLAN-Schnittstelle für fremde Apps. Hotspots
-  und offene Netze verbinden weiter, bei gespeicherten **geschützten** Netzen fragt Wifi Usage dann
-  einmal nach dem WLAN-Passwort (oder man wechselt über Apples Menü).
+  und offene Netze verbinden weiter, bei gespeicherten **geschützten** Netzen bietet Wifi Usage dann an,
+  die WLAN-Einstellungen zu öffnen (dort verbindet macOS ohne Passwort) oder das WLAN-Passwort einzugeben.
 - **Umbenennen** gibt es nicht mehr: angezeigt wird immer der echte WLAN-Name.
 - **Sprachen:** Deutsch und Englisch; bei jeder anderen Systemsprache erscheint Englisch.
 - **Genauigkeit:** Interface-Zähler erfassen allen Verkehr auf der Leitung (inkl. Overhead);

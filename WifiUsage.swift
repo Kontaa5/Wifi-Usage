@@ -1248,7 +1248,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, CLLo
                     : L("Keine weiteren Netzwerke", "No other networks")
             }
             if dev {
-                // Jeder Sender einzeln (nicht nach Namen gruppiert), stärkster zuerst. Klick kopiert die BSSID.
+                // Jeder Sender einzeln (nicht nach Namen gruppiert), stärkster zuerst. Klick verbindet, ⌥-Klick kopiert die BSSID.
                 let ownBSSID = Wifi.iface?.bssid()
                 c.radios = radios.map { r in
                     let id = r.bssid ?? "?"
@@ -1331,20 +1331,26 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, CLLo
     /// (Menü bleibt offen), fremdes -> verbinden, bei Passwortschutz vorher Passwort abfragen.
     func select(_ row: RowInfo) {
         let ssid = row.ssid
-        if let bssid = row.copyText {   // Entwicklermodus: Sender-Zeile kopiert die BSSID
+        // Entwicklermodus, Sender-Zeile: ⌥-Klick kopiert die BSSID, Klick verbindet mit genau diesem Sender.
+        if let bssid = row.copyText, NSEvent.modifierFlags.contains(.option) {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(bssid, forType: .string)
             flash(bssid, L("Kopiert", "Copied"))
             return
         }
-        if Prefs.shared.isBlocked(ssid) { flash(ssid, L("Gesperrt", "Blocked")); return }
+        if let bssid = row.copyText, radios.first(where: { $0.bssid == bssid })?.ssid == nil {
+            flash(bssid, L("Verstecktes Netz", "Hidden network")); return
+        }
+        if Prefs.shared.isBlocked(ssid) { flash(row.copyText ?? ssid, L("Gesperrt", "Blocked")); return }
         manualChoice = ssid   // selbst gewählt: nie automatisch verlassen, auch ohne Internet
         // Schon verbunden (auch wenn die Messung das noch nicht weiß): nicht neu verbinden — das
         // würde die laufende Verbindung kurz kappen. Läuft gerade ein Wechsel woandershin: abbrechen.
-        if row.connected || Wifi.iface?.ssid() == ssid {
+        // (Sender-Zeile: ein anderer Sender desselben Netzes ist ein gewollter Wechsel.)
+        if row.connected || (row.copyText == nil && Wifi.iface?.ssid() == ssid) {
             if joining != nil { cancelJoin(); return }
             openMenu?.cancelTracking(); openOverview(); return
         }
+        if let bssid = row.copyText { joinWithCredentials(row, bssid: bssid); return }
         if Prefs.shared.instantHotspot, let phone = RemoteHotspot.shared.devices[ssid] { joinHotspot(phone); return }
         // Gespeichertes Netz (offen, WPA oder Enterprise): wie Apples WLAN-Menü über das von macOS
         // gespeicherte Profil — das Passwort holt sich macOS selbst, Wifi Usage braucht keins.
@@ -1359,13 +1365,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, CLLo
                 return CoreWiFi.joinKnown(ssid, freshScan: true)
             }, completion: { [weak self] joined, message in
                 guard let self = self, !joined, message != "Netz nicht in Reichweite" else { return }
-                // Profil hat nicht gereicht (z. B. Passwort geändert): offenes Netz direkt versuchen,
-                // geschütztes beim nächsten Klick nach dem Passwort fragen.
-                self.joinWithCredentials(row, interactive: false)
+                // Profil hat nicht gereicht (macOS 27.2.1 sperrt es, #6, oder Passwort geändert): offenes
+                // Netz direkt, geschütztes: WLAN-Einstellungen oder Passwort anbieten. Nächster Klick
+                // fragt gleich, ohne den aussichtslosen Profil-Versuch.
+                self.askAgain.insert(ssid)
+                self.joinWithCredentials(row)
             })
             return
         }
-        joinWithCredentials(row, interactive: true)
+        joinWithCredentials(row)
     }
 
     /// Eigenes iPhone: Hotspot per Bluetooth einschalten (wie Apples „Persönlicher Hotspot"),
@@ -1467,31 +1475,52 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, CLLo
     }
 
     /// Verbinden über CoreWLAN; geschützt -> Passwort abfragen. Was das Netz verlangt, im
-    /// Hintergrund klären (Netzsuche darf das Menü nicht einfrieren). interactive = false: nie
-    /// einen Dialog öffnen, nur beim nächsten Klick nach dem Passwort fragen.
-    private func joinWithCredentials(_ row: RowInfo, interactive: Bool) {
+    /// Hintergrund klären (Netzsuche darf das Menü nicht einfrieren). bssid: nur genau dieser
+    /// Sender (Entwicklermodus).
+    private func joinWithCredentials(_ row: RowInfo, bssid: String? = nil) {
         let ssid = row.ssid
         let seen = inRange[ssid]
+        let radio = bssid.flatMap { b in radios.first { $0.bssid == b } }
+        let known = row.known || knownNetworks.contains(ssid)
+        // Evil Twin: offener Sender, obwohl das Netz auch geschützt sendet → nicht verbinden.
+        if let r = radio, !r.secure, seen?.secure == true {
+            flash(r.bssid ?? ssid, L("Offen – nicht verbunden", "Open – not joined")); return
+        }
         DispatchQueue.global(qos: .userInitiated).async {
-            let (secure, enterprise) = self.security(of: ssid, seen: seen)
+            let (secure, enterprise) = radio.map { ($0.secure, $0.network.isEnterprise) } ?? self.security(of: ssid, seen: seen)
             RunLoop.main.perform(inModes: [.common]) {
-                self.proceed(ssid, secure: secure, enterprise: enterprise, interactive: interactive)
+                self.proceed(ssid, secure: secure, enterprise: enterprise, known: known, bssid: bssid)
             }
         }
     }
 
-    private func proceed(_ ssid: String, secure: Bool, enterprise: Bool, interactive: Bool) {
+    private func proceed(_ ssid: String, secure: Bool, enterprise: Bool, known: Bool, bssid: String?) {
         // Offenes Netz: direkt.
-        if !secure { joinWithPassword(ssid, credentials: nil); return }
-        guard interactive else {
-            askAgain.insert(ssid)
-            if failed == ssid { failedReason = L("Passwort nötig – nochmal klicken", "Password needed – click again") }
-            updatePanel()
-            return
-        }
+        if !secure { joinWithPassword(ssid, credentials: nil, bssid: bssid); return }
         openMenu?.cancelTracking()   // Dialog nicht hinter dem offenen Menü
+        if known && !wantsPassword(ssid) { return }
         guard let credentials = askPassword(ssid, enterprise: enterprise) else { return }
-        joinWithPassword(ssid, credentials: credentials)
+        joinWithPassword(ssid, credentials: credentials, bssid: bssid)
+    }
+
+    /// Gespeichertes geschütztes Netz: macOS 27.2.1 lässt Wifi Usage das gespeicherte Passwort nicht
+    /// verwenden (#6; live 29.11.: auch CoreWLAN ohne Passwort scheitert mit tmpErr). Apples
+    /// WLAN-Einstellungen verbinden ohne Passwort — das zuerst anbieten. true = doch Passwort eingeben.
+    func wantsPassword(_ ssid: String) -> Bool {
+        let alert = NSAlert()
+        alert.icon = wifiAlertIcon
+        alert.messageText = L("„\(ssid)“ ohne Passwort verbinden?", "Join “\(ssid)” without a password?")
+        alert.informativeText = L("macOS lässt Wifi Usage das gespeicherte Passwort nicht verwenden. In den WLAN-Einstellungen verbindest du dich ohne Passwort.",
+                                  "macOS doesn’t let Wifi Usage use the saved password. Wi-Fi Settings can join without it.")
+        alert.addButton(withTitle: L("WLAN-Einstellungen öffnen", "Open Wi-Fi Settings"))
+        alert.addButton(withTitle: L("Passwort eingeben", "Enter Password"))
+        alert.addButton(withTitle: L("Abbrechen", "Cancel"))
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: openWifiSettings(); return false
+        case .alertSecondButtonReturn: return true
+        default: return false
+        }
     }
 
     /// Was verlangt das Netz? (geschützt?, Benutzername nötig?) Der Reihe nach: aktuelle
@@ -1499,7 +1528,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, CLLo
     func security(of ssid: String, seen: Seen?) -> (secure: Bool, enterprise: Bool) {
         if let seen = seen { return (seen.secure, seen.enterprise) }
         if let iface = Wifi.iface,
-           let n = (iface.cachedScanResults() ?? []).first(where: { $0.ssid == ssid }) {
+           let n = (iface.cachedScanResults() ?? []).filter({ $0.ssid == ssid })   // geschützt vor offen (Evil Twin)
+               .max(by: { !$0.needsCredentials && $1.needsCredentials }) {
             return (n.needsCredentials, n.isEnterprise)
         }
         if let sec = CoreWiFi.profileSecurity(ssid) {
@@ -1507,7 +1537,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, CLLo
             return (!open, sec.contains("enterprise") || sec.contains("eap") || sec.contains("802.1x"))
         }
         if let iface = Wifi.iface,
-           let n = (try? iface.scanForNetworks(withName: ssid))?.max(by: { $0.rssiValue < $1.rssiValue }) {
+           let n = (try? iface.scanForNetworks(withName: ssid))?.max(by: {   // geschützt vor offen, dann stärkster
+               $0.needsCredentials != $1.needsCredentials ? !$0.needsCredentials : $0.rssiValue < $1.rssiValue }) {
             return (n.needsCredentials, n.isEnterprise)
         }
         return (true, false)   // unbekannt: Passwort annehmen
@@ -1555,14 +1586,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, CLLo
 
     /// Verbindet über die öffentliche CoreWLAN-Schnittstelle. Das Passwort bleibt nur für diesen
     /// Versuch im Prozess; nach erfolgreicher Verbindung merkt sich macOS das Netz selbst.
-    func joinWithPassword(_ ssid: String, credentials: WifiCredentials?) {
-        let cached = inRange[ssid]?.network
+    func joinWithPassword(_ ssid: String, credentials: WifiCredentials?, bssid: String? = nil) {
+        let cached = bssid == nil ? inRange[ssid]?.network : radios.first { $0.bssid == bssid }?.network
         /// Schnell: erst mit dem schon bekannten Suchergebnis verbinden (wie Apple), nur ohne
         /// eines oder beim zweiten Versuch gezielt neu suchen (kostet 1–4 s).
         func attempt(fresh: Bool) -> String? {
             guard let iface = Wifi.iface else { return "WLAN nicht verfügbar" }
             // Mit Passwort nur geschützte Sender, ohne nur offene (Evil Twin gleichen Namens).
-            let fits = { (n: CWNetwork) in n.needsCredentials == (credentials != nil) }
+            let fits = { (n: CWNetwork) in n.needsCredentials == (credentials != nil) && (bssid == nil || n.bssid == bssid) }
             let scanned = fresh || cached == nil
                 ? (try? iface.scanForNetworks(withName: ssid))?.filter(fits).max { $0.rssiValue < $1.rssiValue } : nil
             guard let network = scanned ?? cached.flatMap({ fits($0) ? $0 : nil }) else { return "Netz nicht in Reichweite" }
@@ -1847,8 +1878,10 @@ struct Radio {
     let channel: Int?
     let band: String?     // GHz: "2.4", "5", "6"
     let secure: Bool
+    let network: CWNetwork   // zum Verbinden mit genau diesem Sender
 
     init(_ n: CWNetwork) {
+        network = n
         ssid = n.ssid.flatMap { $0.isEmpty ? nil : $0 }
         bssid = n.bssid
         rssi = n.rssiValue
@@ -2173,7 +2206,7 @@ struct RowInfo {
     let tooltip: String?
     var joining = false
     var subtitle: String? = nil
-    var copyText: String? = nil   // Entwicklermodus: Klick kopiert das (BSSID) statt zu verbinden
+    var copyText: String? = nil   // Entwicklermodus, Sender-Zeile: BSSID (Klick verbindet mit diesem Sender, ⌥-Klick kopiert)
 }
 
 /// Inhalt des WLAN-Bereichs.
@@ -2970,8 +3003,8 @@ struct SettingsView: View {
             } header: {
                 Text(L("Allgemein", "General"))
             } footer: {
-                Text(L("Deine iPhones und iPads mit derselben Apple-ID stehen im Menü, auch wenn ihr Hotspot aus ist. Ein Klick schaltet ihn per Bluetooth ein und verbindet – wie bei Apple.\nEntwicklermodus: Das Menü zeigt zusätzlich jeden einzelnen Sender (BSSID, Kanal, Band, Signal) statt nur nach Namen gruppiert, beim verbundenen Netz Gateway und BSSID. Klick auf einen Sender kopiert die BSSID.\nHat ein WLAN laut macOS keinen Ausgang (kein Gateway), wechselt Wifi Usage nach 30 s zum besten gespeicherten Netz – außer du hast es selbst im Menü gewählt. Im Entwicklermodus einstellbar.",
-                       "Your iPhones and iPads with the same Apple ID appear in the menu even when their hotspot is off. One click turns it on via Bluetooth and joins – like Apple's menu.\nDeveloper mode: the menu also lists every single access point (BSSID, channel, band, signal) instead of grouping by name, and shows gateway and BSSID for the connected network. Clicking an access point copies its BSSID.\nIf a Wi-Fi has no way out according to macOS (no gateway), Wifi Usage switches to the best saved network after 30 s – unless you picked it yourself in the menu. Adjustable in developer mode."))
+                Text(L("Deine iPhones und iPads mit derselben Apple-ID stehen im Menü, auch wenn ihr Hotspot aus ist. Ein Klick schaltet ihn per Bluetooth ein und verbindet – wie bei Apple.\nEntwicklermodus: Das Menü zeigt zusätzlich jeden einzelnen Sender (BSSID, Kanal, Band, Signal) statt nur nach Namen gruppiert, beim verbundenen Netz Gateway und BSSID. Klick auf einen Sender verbindet mit genau diesem, ⌥-Klick kopiert die BSSID.\nHat ein WLAN laut macOS keinen Ausgang (kein Gateway), wechselt Wifi Usage nach 30 s zum besten gespeicherten Netz – außer du hast es selbst im Menü gewählt. Im Entwicklermodus einstellbar.",
+                       "Your iPhones and iPads with the same Apple ID appear in the menu even when their hotspot is off. One click turns it on via Bluetooth and joins – like Apple's menu.\nDeveloper mode: the menu also lists every single access point (BSSID, channel, band, signal) instead of grouping by name, and shows gateway and BSSID for the connected network. Clicking an access point joins exactly that one, ⌥-click copies its BSSID.\nIf a Wi-Fi has no way out according to macOS (no gateway), Wifi Usage switches to the best saved network after 30 s – unless you picked it yourself in the menu. Adjustable in developer mode."))
                     .font(.caption).foregroundStyle(.secondary)
             }
 
